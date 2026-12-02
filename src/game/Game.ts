@@ -3,7 +3,8 @@ import { AudioMixer } from '../audio/AudioMixer';
 import { bindAudio, MixerSoundBank, swingCue } from '../audio/AudioHooks';
 import { MusicPlayer } from '../audio/MusicPlayer';
 import { GAME } from '../config/game';
-import type { EnqueueResult } from '../sim/types';
+import { MultiplayerClient, type NetCommand } from '../net/MultiplayerClient';
+import type { EnqueueResult, Team } from '../sim/types';
 import { GameRenderer, TEAM_TINT } from '../render/GameRenderer';
 import { World } from '../sim/World';
 import { Hud } from '../ui/Hud';
@@ -48,6 +49,8 @@ export class Game {
   private accumulator = 0;
   private last = performance.now();
   private attractEndedFor = 0;
+  private localTeam: Team = 'player';
+  private net: MultiplayerClient | null = null;
 
   constructor(
     canvasHost: HTMLElement,
@@ -67,23 +70,45 @@ export class Game {
 
     this.hud = new Hud(hudHost, this.world.content, {
       onEnqueue: (id) => {
-        const msg = ENQUEUE_MESSAGES[this.world.enqueueUnit('player', id)];
+        const res = this.world.enqueueUnit(this.localTeam, id);
+        const msg = ENQUEUE_MESSAGES[res];
         if (msg) this.hud.toast(msg);
+        else if (res === 'ok') this.net?.sendCommand({ kind: 'enqueue', unitId: id });
       },
-      onCancel: (i) => this.world.cancelQueued('player', i),
+      onCancel: (i) => {
+        this.world.cancelQueued(this.localTeam, i);
+        this.net?.sendCommand({ kind: 'cancel', index: i });
+      },
       onBuildTurret: (id) => {
-        const r = this.world.buildTurret('player', id);
+        const r = this.world.buildTurret(this.localTeam, id);
         if (r === 'unaffordable') this.hud.toast('Not enough gold');
         else if (r === 'no-free-slot') this.hud.toast('No free turret slot');
+        else if (r === 'ok') this.net?.sendCommand({ kind: 'buildTurret', turretId: id });
       },
-      onSellTurret: (slot) => this.world.sellTurret('player', slot),
+      onSellTurret: (slot) => {
+        this.world.sellTurret(this.localTeam, slot);
+        this.net?.sendCommand({ kind: 'sellTurret', slot });
+      },
       onBuySlot: () => {
-        const r = this.world.buySlot('player');
+        const r = this.world.buySlot(this.localTeam);
         if (r === 'unaffordable') this.hud.toast('Not enough gold');
         else if (r === 'max-slots') this.hud.toast('All slots bought');
+        else if (r === 'ok') this.net?.sendCommand({ kind: 'buySlot' });
       },
-      onAdvanceAge: () => this.world.advanceAge('player'),
-      onRestart: () => this.startMatch(this.difficulty),
+      onAdvanceAge: () => {
+        if (this.world.advanceAge(this.localTeam)) {
+          this.net?.sendCommand({ kind: 'advanceAge' });
+        }
+      },
+      onRestart: () => {
+        if (this.net) {
+          const seed = this.net.sendRematch();
+          if (seed != null) this.startMultiplayerMatch(seed, this.localTeam);
+          else this.hud.toast('Only the host can start a rematch');
+        } else {
+          this.startMatch(this.difficulty);
+        }
+      },
       onMainMenu: () => this.toMainMenu(),
       onPause: () => {
         if (this.mode === 'playing' && this.world.status === 'playing') this.pause();
@@ -98,6 +123,9 @@ export class Game {
     const post = this.renderer.post;
     this.menu = new Menu(document.body, {
       onPlay: (d) => this.startMatch(d),
+      onCreateRoom: () => this.createMultiplayerRoom(),
+      onJoinRoom: (code) => this.joinMultiplayerRoom(code),
+      onLeaveLobby: () => this.closeNet(),
       onResume: () => this.resume(),
       onRestart: () => this.startMatch(this.difficulty),
       onQuit: () => this.toMainMenu(),
@@ -130,6 +158,10 @@ export class Game {
   }
 
   private toMainMenu(): void {
+    this.closeNet();
+    this.localTeam = 'player';
+    this.hud.setLocalTeam('player');
+    this.hud.setPortraits(renderPortraits(this.assets, Object.values(this.world.content.units), TEAM_TINT.player));
     this.mode = 'menu';
     this.attractEndedFor = 0;
     this.world = this.attractWorld();
@@ -138,6 +170,81 @@ export class Game {
     this.hud.setActive(false);
     this.music.stop();
     this.menu.openMain();
+  }
+
+  private closeNet(): void {
+    this.net?.close();
+    this.net = null;
+  }
+
+  private createMultiplayerRoom(): void {
+    this.closeNet();
+    this.net = new MultiplayerClient({
+      onStatus: (msg) => this.menu.setMultiplayerStatus(msg),
+      onRoomCreated: (code) => this.menu.setMultiplayerRoom(code, 'Waiting for opponent to join...'),
+      onStart: (seed, team) => this.startMultiplayerMatch(seed, team),
+      onCommand: (cmd) => this.applyRemoteCommand(cmd),
+      onRematch: (seed) => this.startMultiplayerMatch(seed, this.localTeam),
+      onDisconnect: (reason) => {
+        this.hud.toast(reason);
+      },
+      onError: (err) => this.menu.setMultiplayerStatus(`Error: ${err}`),
+    });
+    this.net.createRoom();
+  }
+
+  private joinMultiplayerRoom(code: string): void {
+    this.closeNet();
+    this.net = new MultiplayerClient({
+      onStatus: (msg) => this.menu.setMultiplayerStatus(msg),
+      onRoomCreated: () => {},
+      onStart: (seed, team) => this.startMultiplayerMatch(seed, team),
+      onCommand: (cmd) => this.applyRemoteCommand(cmd),
+      onRematch: (seed) => this.startMultiplayerMatch(seed, this.localTeam),
+      onDisconnect: (reason) => {
+        this.hud.toast(reason);
+      },
+      onError: (err) => this.menu.setMultiplayerStatus(`Error: ${err}`),
+    });
+    this.net.joinRoom(code);
+  }
+
+  private startMultiplayerMatch(seed: number, localTeam: Team): void {
+    this.localTeam = localTeam;
+    this.hud.setLocalTeam(localTeam);
+    this.hud.setPortraits(renderPortraits(this.assets, Object.values(this.world.content.units), TEAM_TINT[localTeam]));
+    this.world = new World({ ai: false, seed });
+    this.renderer.setWorld(this.world);
+    this.renderer.rig.setCinematic(false);
+    this.menu.close();
+    this.hud.setActive(true);
+    this.mode = 'playing';
+    this.matchOverHandled = false;
+    void this.music.play('age1');
+  }
+
+  private applyRemoteCommand(cmd: NetCommand): void {
+    const remoteTeam: Team = this.localTeam === 'player' ? 'enemy' : 'player';
+    switch (cmd.kind) {
+      case 'enqueue':
+        this.world.enqueueUnit(remoteTeam, cmd.unitId);
+        break;
+      case 'cancel':
+        this.world.cancelQueued(remoteTeam, cmd.index);
+        break;
+      case 'buildTurret':
+        this.world.buildTurret(remoteTeam, cmd.turretId);
+        break;
+      case 'sellTurret':
+        this.world.sellTurret(remoteTeam, cmd.slot);
+        break;
+      case 'buySlot':
+        this.world.buySlot(remoteTeam);
+        break;
+      case 'advanceAge':
+        this.world.advanceAge(remoteTeam);
+        break;
+    }
   }
 
   private startMatch(difficulty: string): void {

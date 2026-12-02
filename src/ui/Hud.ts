@@ -1,6 +1,7 @@
 import { GAME } from '../config/game';
 import type { Content } from '../config/schema';
 import { currentAge } from '../sim/progression';
+import type { Team } from '../sim/types';
 import type { World } from '../sim/World';
 import { evolveTip } from './evolve';
 import { COIN, ICONS } from './icons';
@@ -43,6 +44,11 @@ export class Hud {
   private readonly sellBtns: HTMLButtonElement[] = [];
   private readonly slots: HTMLElement[] = [];
   private readonly unitOrder: string[];
+  private localTeam: Team = 'player';
+
+  setLocalTeam(team: Team): void {
+    this.localTeam = team;
+  }
   private readonly turretOrder: string[];
   private portraits: Record<string, string> = {};
   private sinceRefresh = 1;
@@ -257,12 +263,13 @@ export class Hud {
 
     this.world0 = world;
     const c = this.content;
-    const me = world.teams.player;
+    const team = this.localTeam;
+    const me = world.teams[team];
     const { player, enemy } = world.bases;
     const playing = world.status === 'playing';
 
     // Purse
-    const need = world.xpToEvolve('player');
+    const need = world.xpToEvolve(team);
     setText(this.q('gold'), String(Math.floor(me.gold)));
     setText(this.q('xp'), String(Math.floor(me.xp)));
     setText(this.q('xpnext'), need != null ? ` / ${need}` : '');
@@ -290,16 +297,16 @@ export class Hud {
 
     // Menu buttons
     const evolve = this.q<HTMLButtonElement>('evolve');
-    evolve.disabled = !world.canAdvanceAge('player');
+    evolve.disabled = !world.canAdvanceAge(team);
 
     for (const [id, btn] of this.unitBtns) {
       const def = c.units[id]!;
-      const unlocked = world.unitUnlocked('player', id);
+      const unlocked = world.unitUnlocked(team, id);
       btn.classList.toggle('locked', !unlocked);
       btn.classList.toggle('poor', unlocked && me.gold < def.cost);
       btn.disabled = !playing || !unlocked || me.gold < def.cost || me.queue.length >= GAME.economy.queueSize;
     }
-    const base = world.bases.player;
+    const base = world.bases[team];
     const freeSlot = base.turrets.slice(0, base.slots).some((t) => !t);
     for (const [id, btn] of this.turretBtns) {
       const def = c.turrets[id]!;
@@ -310,11 +317,12 @@ export class Hud {
       btn.hidden = s >= base.slots;
       btn.disabled = !playing || !base.turrets[s];
     });
-    const slotCost = world.nextSlotCost('player');
+    const slotCost = world.nextSlotCost(team);
     this.q<HTMLButtonElement>('slot').disabled = !playing || slotCost == null || me.gold < slotCost;
 
     const overlay = this.q('overlay');
     overlay.classList.toggle('show', !playing);
-    setText(this.q('title'), world.status === 'victory' ? 'Victory' : 'Defeat');
+    const won = team === 'player' ? world.status === 'victory' : world.status === 'defeat';
+    setText(this.q('title'), won ? 'Victory' : 'Defeat');
   }
 }

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@vercel/analytics": "^2.0.1",
+    "peerjs": "^1.5.5",
     "three": "^0.186.1"
   },
   "devDependencies": {

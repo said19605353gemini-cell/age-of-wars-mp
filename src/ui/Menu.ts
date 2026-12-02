@@ -4,6 +4,9 @@ import type { Quality } from '../render/post';
 export interface MenuHandlers {
   /** Start a new match against the given AI difficulty. */
   onPlay: (difficulty: string) => void;
+  onCreateRoom: () => void;
+  onJoinRoom: (code: string) => void;
+  onLeaveLobby: () => void;
   onResume: () => void;
   onRestart: () => void;
   /** Leave the match for the main menu (background battle resumes). */
@@ -14,7 +17,7 @@ export interface MenuHandlers {
   onVolume: (ch: Channel, v: number) => void;
 }
 
-type Page = 'main' | 'play' | 'how' | 'options' | 'credits' | 'pause';
+type Page = 'main' | 'play' | 'multiplayer' | 'how' | 'options' | 'credits' | 'pause';
 
 const DIFFICULTIES: Array<{ id: string; name: string; blurb: string }> = [
   { id: 'easy', name: 'Easy', blurb: 'Earns less gold and never buys upgrades.' },
@@ -56,6 +59,22 @@ export class Menu {
   }
 
   private inGame = false;
+  private mpRoomCode: string | null = null;
+  private mpStatus = '';
+
+  setMultiplayerRoom(code: string | null, status: string): void {
+    this.mpRoomCode = code;
+    this.mpStatus = status;
+    if (this.visible && this.page === 'multiplayer') {
+      this.show('multiplayer');
+    }
+  }
+
+  setMultiplayerStatus(status: string): void {
+    this.mpStatus = status;
+    const el = this.root.querySelector<HTMLElement>('[data-mp-status]');
+    if (el) el.textContent = status;
+  }
 
   get isOpen(): boolean {
     return this.visible;
@@ -88,6 +107,25 @@ export class Menu {
     for (const el of this.root.querySelectorAll<HTMLElement>('[data-go]')) {
       el.addEventListener('click', () => this.act(el.dataset.go!));
     }
+    const joinBtn = this.root.querySelector<HTMLButtonElement>('[data-mp-join]');
+    const joinInput = this.root.querySelector<HTMLInputElement>('[data-mp-code]');
+    if (joinBtn && joinInput) {
+      const submit = () => this.h.onJoinRoom(joinInput.value);
+      joinBtn.addEventListener('click', submit);
+      joinInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') submit();
+      });
+    }
+    const copyBtn = this.root.querySelector<HTMLButtonElement>('[data-mp-copy]');
+    if (copyBtn && this.mpRoomCode) {
+      copyBtn.addEventListener('click', () => {
+        void navigator.clipboard?.writeText(this.mpRoomCode!);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy';
+        }, 1500);
+      });
+    }
     for (const el of this.root.querySelectorAll<HTMLInputElement>('input[data-vol]')) {
       el.addEventListener('input', () => {
         this.h.onVolume(el.dataset.vol as Channel, Number(el.value) / 100);
@@ -106,6 +144,15 @@ export class Menu {
         break;
       case 'play':
         this.h.onPlay(arg!);
+        break;
+      case 'mp-create':
+        this.h.onCreateRoom();
+        break;
+      case 'mp-back':
+        this.mpRoomCode = null;
+        this.mpStatus = '';
+        this.h.onLeaveLobby();
+        this.show('main');
         break;
       case 'resume':
         this.h.onResume();
@@ -134,6 +181,7 @@ export class Menu {
           <div class="title"><span class="t1">Age of Wars</span><span class="t2">Dawn of the Tribes</span></div>
           <div class="mlist">
             <button class="mbtn big" data-go="page:play">Start Game</button>
+            <button class="mbtn big" data-go="page:multiplayer">1v1 Multiplayer</button>
             <button class="mbtn" data-go="page:how">How to Play</button>
             <button class="mbtn" data-go="page:options">Options</button>
             <button class="mbtn" data-go="page:credits">Credits</button>
@@ -154,6 +202,29 @@ export class Menu {
           <div class="mlist">
             ${DIFFICULTIES.map((d) => `<button class="mbtn choice" data-go="play:${d.id}"><b>${d.name}</b><small>${d.blurb}</small></button>`).join('')}
             ${back}
+          </div>`;
+      case 'multiplayer':
+        return `
+          <div class="title small"><span class="t1">1v1 Multiplayer</span></div>
+          <div class="mtext" style="text-align:center">
+            ${
+              this.mpRoomCode
+                ? `<p>Room Code:</p>
+                   <div style="display:flex;gap:8px;justify-content:center;align-items:center;margin:8px 0">
+                     <strong style="font-size:1.6em;letter-spacing:3px">${this.mpRoomCode}</strong>
+                     <button class="mbtn" style="width:auto;padding:6px 14px" data-mp-copy>Copy</button>
+                   </div>`
+                : `<button class="mbtn big" data-go="mp-create">Create Room (Oda Kur)</button>
+                   <div style="margin:14px 0 8px;opacity:0.8">— or join a room —</div>
+                   <div style="display:flex;gap:8px;justify-content:center;align-items:center">
+                     <input type="text" data-mp-code placeholder="ROOM CODE" maxlength="8" style="text-transform:uppercase;padding:8px 12px;font-size:1em;width:140px;text-align:center;border-radius:6px;border:1px solid #6b5438;background:#1e160d;color:#f4e8d1" />
+                     <button class="mbtn" style="width:auto;padding:8px 16px" data-mp-join>Join</button>
+                   </div>`
+            }
+            <p data-mp-status style="margin-top:12px;min-height:1.4em;color:#ffd27d">${this.mpStatus}</p>
+          </div>
+          <div class="mlist">
+            <button class="mbtn ghost" data-go="mp-back">Back</button>
           </div>`;
       case 'how':
         return `
